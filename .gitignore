@@ -1,0 +1,17 @@
+# Python 垃圾文件
+__pycache__/
+*.pyc
+
+# 敏感信息
+config/secrets.py
+.env
+api_key.txt
+
+# 运行数据
+output/
+logs/
+temp/
+*.log
+~$*.xlsx
+.venv/
+.idea/
