@@ -1,3 +1,4 @@
+import sys
 import redis
 import pandas as pd
 import os
@@ -12,7 +13,7 @@ REDIS_PORT = 6379
 REDIS_KEY = 'amazon:requests'
 
 # --- [新增] 指定保存目录 ---
-SAVE_DIR = r"D:\项目文件\amazon_distributed_spider\产品采集数据"
+SAVE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "产品采集数据")
 
 
 def get_user_selected_file():
@@ -77,7 +78,12 @@ def main():
         os.makedirs(SAVE_DIR)
 
     # 2. 选择文件
-    input_file = get_user_selected_file()
+    if len(sys.argv) > 1:
+        input_file = sys.argv[1]
+        print(f"📂 [自动运行] 使用命令行指定文件: {input_file}")
+    else:
+        input_file = get_user_selected_file()
+    
     if not input_file: return
 
     # 3. 注入并启动
