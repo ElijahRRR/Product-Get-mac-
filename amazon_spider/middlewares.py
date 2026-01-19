@@ -1,8 +1,8 @@
 import base64
 import requests
 import logging
-import time
 import random
+from scrapy.exceptions import IgnoreRequest
 from config.secrets import KDL_API_URL
 
 
@@ -37,7 +37,7 @@ class ZipCodeCookieMiddleware:
             'session-id-time': '2082787201l',
             'ubid-main': f"{random.randint(100, 999)}-{random.randint(1000000, 9999999)}-{random.randint(1000000, 9999999)}",
             'sp-cdn': '"L5Z9:US"',
-            # 2. 模拟点击“Deliver to”按钮后生成的持久化字段
+            # 2. 模拟点击"Deliver to"按钮后生成的持久化字段
             'skin': 'noskin',
             'p13n-sc-ua': '{"zipCode":"10001","locationType":"ZIP_CODE"}',
             # 3. 这是一个极关键的隐藏字段，亚马逊用它来记录用户的手动地理位置选择
@@ -61,10 +61,14 @@ class DynamicProxyMiddleware:
         self.current_proxy = None
         self.proxy_auth = None
         self.last_fetch_time = 0
+        self.request_count = 0  # 请求计数，用于控制代理刷新频率
 
-    def get_proxy(self):
-        # 设置 API 提取间隔，建议 8-10 秒，防止请求过频被封 API
-        if time.time() - self.last_fetch_time < 8:
+    def get_proxy(self, force=False):
+        """获取代理，force=True 时强制刷新"""
+        import time
+        
+        # 非强制刷新时，设置 API 提取间隔，建议 8-10 秒，防止请求过频被封 API
+        if not force and time.time() - self.last_fetch_time < 8:
             return self.current_proxy
 
         try:
@@ -114,14 +118,30 @@ class DynamicProxyMiddleware:
             request.headers['sec-ch-ua-platform'] = '"Windows"'
 
     def process_response(self, request, response, spider):
-        # 亚马逊反爬处理：如果返回验证码页面或 403/503 状态码
-        if "captcha" in response.url or "Robot Check" in response.text or response.status in [403, 503]:
+        # 亚马逊反爬处理：检查 URL 和页面内容
+        is_blocked = False
+        
+        # URL 检测
+        if "captcha" in response.url.lower():
+            is_blocked = True
+        
+        # 状态码检测
+        if response.status in [403, 503]:
+            is_blocked = True
+        
+        # 页面内容检测 (更智能的拦截识别)
+        if not is_blocked and response.status == 200:
+            # 只检查前 5000 字符，提高效率
+            page_start = response.text[:5000] if len(response.text) > 5000 else response.text
+            if "validateCaptcha" in page_start or "Robot Check" in page_start:
+                is_blocked = True
+
+        if is_blocked:
             self.logger.warning(f"遭遇拦截 (状态码: {response.status})，正在强制换 IP 重试...")
             # 强制立即刷新代理
-            self.get_proxy()
-            # 设置随机延迟，模拟人类行为
-            time.sleep(random.uniform(1, 3))
+            self.get_proxy(force=True)
             # 将请求重新放回调度队列，不计入去重
+            # 注意：不使用 time.sleep()，让 Scrapy 异步处理
             return request.replace(dont_filter=True)
 
         return response
@@ -129,5 +149,5 @@ class DynamicProxyMiddleware:
     def process_exception(self, request, exception, spider):
         # 捕捉超时、连接被重置等底层网络异常
         self.logger.error(f"网络异常 ({exception})，尝试更换代理重试...")
-        self.get_proxy()
+        self.get_proxy(force=True)
         return request.replace(dont_filter=True)

@@ -1,4 +1,6 @@
 import os
+import time
+import logging
 import pandas as pd
 import datetime
 from openpyxl import load_workbook
@@ -14,17 +16,24 @@ class AmazonSpiderPipeline:
 
         # --- 生成本次运行的唯一文件名 ---
         # 格式: 2026-01-15_18-30-00_产品采集.xlsx
-        timestamp = datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
-        self.excel_path = os.path.join(self.base_dir, f"{timestamp}_产品采集.xlsx")
+        self.timestamp = datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
+        self.excel_path = os.path.join(self.base_dir, f"{self.timestamp}_产品采集.xlsx")
 
         # --- 生成本次运行的源码文件夹 ---
-        self.html_dir = os.path.join(self.base_dir, f"{timestamp}_source_html")
+        self.html_dir = os.path.join(self.base_dir, f"{self.timestamp}_source_html")
         if not os.path.exists(self.html_dir):
             os.makedirs(self.html_dir)
 
         self.data_buffer = []
-        self.batch_size = 20  # 稍微调小一点，让数据落盘更频繁
+        self.batch_size = 50  # 每 50 条写入一次
         self.seen_asins = set()
+        
+        # --- 实时速度统计 ---
+        self.total_items_written = 0
+        self.last_flush_time = time.time()
+        self.start_time = time.time()
+        
+        self.logger = logging.getLogger('Pipeline')
 
         print(f"✅ [初始化] 数据文件: {self.excel_path}")
 
@@ -56,25 +65,29 @@ class AmazonSpiderPipeline:
         ]
 
     def process_item(self, item, spider):
-        # 1. 有效性检查
+        asin = item.get('asin', 'UNKNOWN')
         title = item.get('title')
-        if not title or title == 'N/A':
-            raise DropItem(f"❌ [无效数据] 丢弃")
 
-        # 2. ASIN 去重
-        asin = item.get('asin')
+        # 1. 有效性检查 - 允许 [商品不存在] 通过
+        if not title or title == 'N/A':
+            raise DropItem(f"❌ [无效数据] 丢弃 ASIN: {asin}")
+
+        # 2. ASIN 去重 - 简化日志输出
         if asin in self.seen_asins:
             raise DropItem(f"♻️ [重复数据] 丢弃 ASIN: {asin}")
-        if asin: self.seen_asins.add(asin)
+        if asin: 
+            self.seen_asins.add(asin)
 
         # 3. 保存 HTML 源码 (直接写到目标文件夹)
         if 'source_html' in item:
             try:
                 html_content = item.pop('source_html')
-                safe_asin = "".join([c for c in asin if c.isalnum() or c in (' ', '.', '_')]).strip()
-                file_name = os.path.join(self.html_dir, f"{safe_asin}.html")
-                with open(file_name, 'w', encoding='utf-8') as f:
-                    f.write(html_content)
+                # 只有非空的 HTML 才保存
+                if html_content:
+                    safe_asin = "".join([c for c in asin if c.isalnum() or c in (' ', '.', '_')]).strip()
+                    file_name = os.path.join(self.html_dir, f"{safe_asin}.html")
+                    with open(file_name, 'w', encoding='utf-8') as f:
+                        f.write(html_content)
             except Exception:
                 pass
 
@@ -90,13 +103,22 @@ class AmazonSpiderPipeline:
     def close_spider(self, spider):
         """爬虫结束时，写入剩余数据"""
         self.flush(spider, force=True)
+        
+        # 计算总耗时和平均速度
+        total_time = time.time() - self.start_time
+        avg_speed = self.total_items_written / total_time * 60 if total_time > 0 else 0
+        
         print(f"\n🎉 [采集全部完成]")
+        print(f"📊 总计采集: {self.total_items_written} 条 | 平均速度: {avg_speed:.1f} 条/min")
         print(f"📂 Excel文件: {self.excel_path}")
         print(f"📂 源码文件夹: {self.html_dir}\n")
 
     def flush(self, spider=None, force=False):
         if not self.data_buffer:
             return
+
+        current_time = time.time()
+        items_count = len(self.data_buffer)
 
         df = pd.DataFrame(self.data_buffer)
         df_export = df.rename(columns=self.header_map)
@@ -107,9 +129,25 @@ class AmazonSpiderPipeline:
 
         try:
             self._append_to_excel(df_export, self.excel_path)
-            print(f"✅ [写入] {len(self.data_buffer)} 条 -> {os.path.basename(self.excel_path)}")
+            
+            # 更新统计
+            self.total_items_written += items_count
+            
+            # 计算速度
+            time_diff = current_time - self.last_flush_time
+            speed = items_count / time_diff * 60 if time_diff > 0 else 0
+            
+            # 新日志格式
+            self.logger.info(
+                f"✅ [写入] 本次 {items_count} 条 | "
+                f"累计已写入 {self.total_items_written} 条 | "
+                f"速度 {speed:.1f} 条/min -> {self.timestamp}_产品采集.xlsx"
+            )
+            
+            self.last_flush_time = current_time
+            
         except Exception as e:
-            print(f"❌ [写入错误] {e}")
+            self.logger.error(f"❌ [写入错误] {e}")
 
         self.data_buffer.clear()
 

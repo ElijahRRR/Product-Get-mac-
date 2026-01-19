@@ -1,6 +1,5 @@
 # settings.py - 亚马逊分布式采集系统 [高并发提速版]
-# settings.py
-COOKIES_ENABLED = False # 彻底禁用 Scrapy 自动处理 Cookie，完全由中间件掌控
+COOKIES_ENABLED = False  # 彻底禁用 Scrapy 自动处理 Cookie，完全由中间件掌控
 
 BOT_NAME = 'amazon_spider'
 SPIDER_MODULES = ['amazon_spider.spiders']
@@ -70,6 +69,9 @@ ROBOTSTXT_OBEY = False
 # 禁用重定向：防止 IP 被封后跳转到验证码页面导致爬虫迷路
 REDIRECT_ENABLED = False
 
+# 允许 404 响应到达爬虫，以便记录不存在的商品
+HTTPERROR_ALLOWED_CODES = [404]
+
 # 默认请求头
 DEFAULT_REQUEST_HEADERS = {
     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
@@ -80,6 +82,11 @@ DEFAULT_REQUEST_HEADERS = {
 # 6. 运行环境设置 (Python 3.13 兼容)
 # =============================================================================
 LOG_LEVEL = 'INFO'
+
+# 统一日志格式：YYYY-MM-DD HH:MM:SS
+LOG_FORMAT = '%(asctime)s [%(name)s] %(levelname)s: %(message)s'
+LOG_DATEFORMAT = '%Y-%m-%d %H:%M:%S'
+
 REQUEST_FINGERPRINTER_IMPLEMENTATION = '2.7'
 TWISTED_REACTOR = 'twisted.internet.asyncioreactor.AsyncioSelectorReactor'
 FEED_EXPORT_ENCODING = 'utf-8'

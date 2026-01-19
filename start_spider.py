@@ -22,20 +22,33 @@ def get_user_selected_file():
     print("⏳ 正在打开文件选择窗口...")
     file_path = filedialog.askopenfilename(
         title="请选择包含 ASIN 的文件",
-        filetypes=[("数据文件", "*.xlsx *.xls *.txt"), ("所有文件", "*.*")]
+        filetypes=[
+            ("数据文件", "*.xlsx *.xls *.txt *.csv"),  # 新增 CSV 支持
+            ("Excel 文件", "*.xlsx *.xls"),
+            ("CSV 文件", "*.csv"),
+            ("文本文件", "*.txt"),
+            ("所有文件", "*.*")
+        ]
     )
     root.destroy()
     return file_path
 
 
 def load_asins_to_redis(filename):
-    if not filename or not os.path.exists(filename): return False
+    if not filename or not os.path.exists(filename):
+        return False
+    
     asins = []
     print(f"📖 读取文件: {filename}")
 
     try:
         if filename.endswith(('.xlsx', '.xls')):
             df = pd.read_excel(filename, dtype=str)
+            col_name = next((col for col in df.columns if 'asin' in col.lower()), df.columns[0])
+            asins = df[col_name].dropna().astype(str).str.strip().tolist()
+        elif filename.endswith('.csv'):
+            # 新增 CSV 文件支持
+            df = pd.read_csv(filename, dtype=str)
             col_name = next((col for col in df.columns if 'asin' in col.lower()), df.columns[0])
             asins = df[col_name].dropna().astype(str).str.strip().tolist()
         elif filename.endswith('.txt'):
@@ -49,6 +62,13 @@ def load_asins_to_redis(filename):
         print("⚠️ 未找到有效 ASIN")
         return False
 
+    # 过滤有效 ASIN (长度大于 5)
+    valid_asins = [asin for asin in asins if len(asin) > 5]
+    
+    if not valid_asins:
+        print("⚠️ 未找到有效 ASIN (长度需大于5)")
+        return False
+
     try:
         r = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
         r.ping()
@@ -56,20 +76,25 @@ def load_asins_to_redis(filename):
         print("❌ Redis 连接失败")
         return False
 
+    # 清空旧数据
     r.delete(REDIS_KEY)
     r.delete('amazon_dist:dupefilter')
 
-    print(f"🚀 注入 {len(asins)} 个任务到 Redis ...")
-    for asin in asins:
-        if len(asin) > 5:
-            r.lpush(REDIS_KEY, f"https://www.amazon.com/dp/{asin}")
+    print(f"🚀 注入 {len(valid_asins)} 个任务到 Redis ...")
 
+    # 使用 Pipeline 批量注入，提高效率
+    pipe = r.pipeline()
+    for asin in valid_asins:
+        pipe.lpush(REDIS_KEY, f"https://www.amazon.com/dp/{asin}")
+    pipe.execute()
+
+    print(f"✅ 批量注入完成")
     return True
 
 
 def main():
     print("=" * 50)
-    print("🤖 亚马逊采集启动器 v3.0")
+    print("🤖 亚马逊采集启动器 v3.1")
     print("=" * 50)
 
     # 1. 确保保存目录存在
@@ -84,7 +109,8 @@ def main():
     else:
         input_file = get_user_selected_file()
     
-    if not input_file: return
+    if not input_file:
+        return
 
     # 3. 注入并启动
     if load_asins_to_redis(input_file):

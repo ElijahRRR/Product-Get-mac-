@@ -20,53 +20,113 @@ class AmazonDistSpider(RedisSpider):
     ]
 
     def parse(self, response, **kwargs):
-        # 0. 反爬虫检测
-        if "captcha" in response.url or "Robot Check" in response.text:
-            self.logger.error(f"❌ [验证码拦截] {response.url}")
+        asin = response.url.split('/dp/')[-1].split('/')[0].split('?')[0]
+
+        # 0. 404 商品不存在处理
+        if response.status == 404:
+            self.logger.warning(f"❌ [商品不存在] ASIN: {asin}")
+            item = AmazonProductItem()
+            item['crawl_time'] = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            item['site'] = 'US'
+            item['asin'] = asin
+            item['title'] = '[商品不存在]'
+            # 其他字段填充 N/A
+            for field in ['brand', 'current_price', 'buybox_price', 'original_price', 'buybox_shipping',
+                          'is_fba', 'delivery_date', 'delivery_time', 'is_customized', 'model_number',
+                          'part_number', 'country_of_origin', 'best_sellers_rank', 'manufacturer',
+                          'product_type', 'first_available_date', 'item_dimensions', 'item_weight',
+                          'package_dimensions', 'package_weight', 'stock_status', 'bullet_points',
+                          'long_description', 'image_urls', 'upc_list', 'ean_list', 'parent_asin',
+                          'variation_asins', 'category_ids', 'root_category_id', 'category_tree']:
+                item[field] = 'N/A'
+            item['stock_count'] = 0
+            item['source_html'] = ''
+            yield item
             return
 
-        # 1. 全页预扫描 (这就是刚才报错缺失的那个函数)
+        # 1. 反爬虫检测 - URL 检测
+        if "captcha" in response.url.lower():
+            self.logger.warning(f"❌ [验证码拦截] URL检测到验证码，请求重试: {asin}")
+            yield response.request.replace(dont_filter=True)
+            return
+
+        # 2. 反爬虫检测 - 页面内容检测
+        page_text = response.text
+        if "validateCaptcha" in page_text or "Robot Check" in page_text:
+            self.logger.warning(f"❌ [验证码拦截] 内容检测到验证码，请求重试: {asin}")
+            yield response.request.replace(dont_filter=True)
+            return
+
+        # 3. 全页预扫描
         page_details = self._parse_all_details_once(response)
 
         item = AmazonProductItem()
         item['crawl_time'] = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         item['site'] = 'US'
-        item['asin'] = response.url.split('/dp/')[-1].split('/')[0].split('?')[0]
+        item['asin'] = asin
 
-        # 2. 标题抓取
+        # 4. 标题抓取
         meta_title = response.xpath('//meta[@name="title"]/@content').get()
         visible_title = self._get_text_from_list(response, ['//span[@id="productTitle"]/text()', '//h1/span/text()'])
         item['title'] = visible_title if visible_title else (meta_title if meta_title else "N/A")
 
-        # 3. 品牌抓取 (优先查参数表里的 Brand)
-        item['brand'] = page_details.get('brand', page_details.get('manufacturer', self._get_clean_brand(response)))
+        # 标题为空判定为软拦截
+        if not item['title'] or item['title'] == 'N/A':
+            self.logger.warning(f"⚠️ [数据缺失] 未获取到标题 (疑似软拦截)，正在安排自动重试: {asin}")
+            yield response.request.replace(dont_filter=True)
+            return
 
-        # 4. 价格抓取
-        item['current_price'] = self._get_precise_price(response)
-        bb_price = self._get_buybox_price(response)
-        item['buybox_price'] = bb_price if bb_price else item['current_price']
+        # 5. 检测商品可售状态
+        is_unavailable = self._check_unavailable(response)
+        is_see_price_in_cart = self._check_see_price_in_cart(response)
 
-        orig = response.xpath('//span[@data-a-strike="true"]//span[@class="a-offscreen"]/text()').get()
-        item['original_price'] = orig.strip() if orig else "N/A"
+        # 6. 品牌抓取 (只使用 Brand，禁止使用 Manufacturer)
+        brand_from_details = page_details.get('brand')
+        item['brand'] = brand_from_details if brand_from_details else self._get_clean_brand(response)
 
-        item['buybox_shipping'] = self._get_text_from_list(response, [
-            '//span[@data-csa-c-delivery-price]/@data-csa-c-delivery-price',
-            '//div[@id="mir-layout-loaded-comparison-row-2"]//span/text()'
-        ]) or "FREE"
+        # 7. 价格抓取 - 根据可售状态处理
+        if is_unavailable:
+            item['current_price'] = '不可售'
+            item['buybox_price'] = 'N/A'
+            item['original_price'] = 'N/A'
+            item['buybox_shipping'] = 'N/A'
+            item['is_fba'] = 'N/A'
+            item['stock_status'] = 'Currently unavailable'
+            item['stock_count'] = 0
+            item['delivery_date'] = 'N/A'
+            item['delivery_time'] = 'N/A'
+        elif is_see_price_in_cart:
+            item['current_price'] = 'See price in cart'
+            item['buybox_price'] = 'N/A'
+            orig = response.xpath('//span[@data-a-strike="true"]//span[@class="a-offscreen"]/text()').get()
+            item['original_price'] = orig.strip() if orig else "N/A"
+            item['buybox_shipping'] = self._get_buybox_shipping(response, None)
+            item['is_fba'] = self._detect_fulfillment_strict(response)
+            stock_text = self._get_text_from_list(response, ['//div[@id="availability"]/span/text()'])
+            item['stock_status'] = stock_text.strip() if stock_text else "In Stock"
+            item['stock_count'] = self._parse_stock_count(item['stock_status'])
+            date_txt, days_int = self._calculate_delivery_metrics(response)
+            item['delivery_date'] = date_txt
+            item['delivery_time'] = days_int
+        else:
+            item['current_price'] = self._get_precise_price(response)
+            bb_price = self._get_buybox_price(response)
+            item['buybox_price'] = bb_price if bb_price else item['current_price']
+            orig = response.xpath('//span[@data-a-strike="true"]//span[@class="a-offscreen"]/text()').get()
+            item['original_price'] = orig.strip() if orig else "N/A"
+            item['buybox_shipping'] = self._get_buybox_shipping(response, item['current_price'])
+            item['is_fba'] = self._detect_fulfillment_strict(response)
+            stock_text = self._get_text_from_list(response, ['//div[@id="availability"]/span/text()'])
+            item['stock_status'] = stock_text.strip() if stock_text else "In Stock"
+            item['stock_count'] = self._parse_stock_count(item['stock_status'])
+            date_txt, days_int = self._calculate_delivery_metrics(response)
+            item['delivery_date'] = date_txt
+            item['delivery_time'] = days_int
 
-        # 5. FBA 判定 (严格模式)
-        item['is_fba'] = self._detect_fulfillment_strict(response)
-
-        # 6. 配送时间 (取最快)
-        date_txt, days_int = self._calculate_delivery_metrics(response)
-        item['delivery_date'] = date_txt
-        item['delivery_time'] = days_int
-
-        # 7. 是否定制
-        # 调用专门的定制判断逻辑
+        # 8. 是否定制
         item['is_customized'] = self._detect_customization(response)
 
-        # 8. 详情参数映射
+        # 9. 详情参数映射
         item['model_number'] = page_details.get('model_number', 'N/A')
         item['part_number'] = page_details.get('part_number', 'N/A')
         item['country_of_origin'] = page_details.get('country_of_origin', 'N/A')
@@ -79,19 +139,7 @@ class AmazonDistSpider(RedisSpider):
         item['package_dimensions'] = page_details.get('package_dimensions', 'N/A')
         item['package_weight'] = page_details.get('package_weight', 'N/A')
 
-        # 9. 库存抓取 (只抓可见文本)
-        stock_text = self._get_text_from_list(response, ['//div[@id="availability"]/span/text()'])
-        item['stock_status'] = stock_text.strip() if stock_text else "In Stock"
-
-        if "only" in item['stock_status'].lower():
-            count = re.search(r'(\d+)', item['stock_status'])
-            item['stock_count'] = int(count.group(1)) if count else 999
-        elif "out of stock" in item['stock_status'].lower():
-            item['stock_count'] = 0
-        else:
-            item['stock_count'] = 999
-
-            # 10. 五点描述 (精准定位)
+        # 10. 五点描述 (精准定位)
         bullets = response.xpath('//div[@id="feature-bullets"]//ul/li//span[@class="a-list-item"]//text()').getall()
         if not bullets:
             bullets = response.xpath(
@@ -148,10 +196,83 @@ class AmazonDistSpider(RedisSpider):
 
         item['source_html'] = response.text
 
-        self.logger.info(f"✅ ASIN: {item['asin']} | Title: {item['title'][:20]}... | FBA: {item['is_fba']}")
+        # 日志输出 - 新格式
+        self.logger.info(f"✅ ASIN: {item['asin']} | Title: {item['title'][:30]}... | Price: {item['current_price']} | Delivery: {item['delivery_date']} | FBA: {item['is_fba']}")
         yield item
 
     # ================= 工具方法 (Helper Methods) =================
+
+    def _check_unavailable(self, response):
+        """检测商品是否不可售"""
+        availability_text = response.xpath('//div[@id="availability"]//text()').getall()
+        full_text = " ".join(availability_text).lower()
+        return "currently unavailable" in full_text
+
+    def _check_see_price_in_cart(self, response):
+        """检测是否需要加入购物车才能看价格"""
+        # 检查 "See price in cart" 链接
+        see_price_link = response.xpath('//a[contains(text(), "See price in cart")]').get()
+        if see_price_link:
+            return True
+        # 检查弹窗标识
+        map_help = response.xpath('//*[@id="a-popover-map_help_pop_"]').get()
+        if map_help:
+            return True
+        # 检查表格中的提示
+        price_table = response.xpath('//table[@class="a-lineitem"]//text()').getall()
+        if any("see price in cart" in t.lower() for t in price_table):
+            return True
+        return False
+
+    def _get_buybox_shipping(self, response, current_price):
+        """
+        获取 BuyBox 运费
+        优先级:
+        1. Prime 会员免费配送
+        2. 满额免邮判断
+        3. 普通运费
+        """
+        delivery_block_text = " ".join(response.xpath('//div[@id="deliveryBlockMessage"]//text()').getall())
+
+        # 1. 检测 Prime 会员免费配送
+        if "prime members get free delivery" in delivery_block_text.lower():
+            return "FREE"
+
+        # 2. 检测满额免邮
+        free_over_match = re.search(r'free delivery.*?on orders over \$(\d+(?:\.\d+)?)', delivery_block_text, re.IGNORECASE)
+        if free_over_match:
+            threshold = float(free_over_match.group(1))
+            # 解析当前价格进行比较
+            if current_price and current_price not in ['N/A', 'See price in cart', '不可售']:
+                price_match = re.search(r'\$?([\d,]+\.?\d*)', current_price)
+                if price_match:
+                    price_value = float(price_match.group(1).replace(',', ''))
+                    if price_value >= threshold:
+                        return "FREE"
+            return "N/A"  # 不满足条件
+
+        # 3. 提取 data-csa-c-delivery-price 属性
+        delivery_price = response.xpath('//span[@data-csa-c-delivery-price]/@data-csa-c-delivery-price').get()
+        if delivery_price:
+            return delivery_price.strip()
+
+        # 4. 兜底
+        shipping_text = self._get_text_from_list(response, [
+            '//div[@id="mir-layout-loaded-comparison-row-2"]//span/text()'
+        ])
+        return shipping_text if shipping_text else "FREE"
+
+    def _parse_stock_count(self, stock_status):
+        """解析库存数量"""
+        if not stock_status:
+            return 999
+        stock_lower = stock_status.lower()
+        if "only" in stock_lower:
+            count = re.search(r'(\d+)', stock_status)
+            return int(count.group(1)) if count else 999
+        elif "out of stock" in stock_lower or "unavailable" in stock_lower:
+            return 0
+        return 999
 
     def _parse_all_details_once(self, response):
         """
@@ -174,7 +295,7 @@ class AmazonDistSpider(RedisSpider):
         return d
 
     def _map(self, d, k, v):
-        """字段名映射"""
+        """字段名映射 - 注意：brand 和 manufacturer 是独立的"""
         k = k.lower()
         if 'model number' in k:
             d['model_number'] = v
@@ -185,9 +306,9 @@ class AmazonDistSpider(RedisSpider):
         elif 'best sellers rank' in k:
             d['best_sellers_rank'] = v
         elif 'manufacturer' in k:
-            d['manufacturer'] = v
+            d['manufacturer'] = v  # 仅存储为 manufacturer，不作为 brand
         elif 'brand' in k:
-            d['brand'] = v  # 专门为 Brand 字段增加的映射
+            d['brand'] = v  # Brand 单独存储
         elif 'date first available' in k:
             d['date_first_available'] = v
         elif 'upc' in k:
@@ -276,14 +397,11 @@ class AmazonDistSpider(RedisSpider):
         """
 
         # 1. [文本证据] 检查按钮文字 (忽略大小写)
-        # XPath 1.0 不支持 lower()，使用 translate 模拟忽略大小写匹配 "customize now"
-        # 匹配 <button>Customize now</button> 或 <span>Customize Now</span>
         if response.xpath(
                 '//*[contains(translate(text(), "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"), "customize now")]'):
             return "Yes"
 
         # 2. [提示语证据] 检查特定的提示文本
-        # 匹配 "This product needs to be customized before adding to cart."
         texts = " ".join(
             response.xpath('//div[@id="rightCol"]//text() | //div[@id="tabular-buybox"]//text()').getall()).lower()
         if "needs to be customized" in texts or "customization required" in texts:
