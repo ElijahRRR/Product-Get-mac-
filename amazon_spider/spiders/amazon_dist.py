@@ -118,7 +118,7 @@ class AmazonDistSpider(RedisSpider):
             item['is_fba'] = self._detect_fulfillment_strict(response)
             stock_text = self._get_text_from_list(response, ['//div[@id="availability"]/span/text()'])
             item['stock_status'] = stock_text.strip() if stock_text else "In Stock"
-            item['stock_count'] = self._parse_stock_count(item['stock_status'])
+            item['stock_count'] = self._parse_stock_count(item['stock_status'], response)
             date_txt, days_int = self._calculate_delivery_metrics(response)
             item['delivery_date'] = date_txt
             item['delivery_time'] = days_int
@@ -132,7 +132,7 @@ class AmazonDistSpider(RedisSpider):
             item['is_fba'] = self._detect_fulfillment_strict(response)
             stock_text = self._get_text_from_list(response, ['//div[@id="availability"]/span/text()'])
             item['stock_status'] = stock_text.strip() if stock_text else "In Stock"
-            item['stock_count'] = self._parse_stock_count(item['stock_status'])
+            item['stock_count'] = self._parse_stock_count(item['stock_status'], response)
             date_txt, days_int = self._calculate_delivery_metrics(response)
             item['delivery_date'] = date_txt
             item['delivery_time'] = days_int
@@ -308,17 +308,49 @@ class AmazonDistSpider(RedisSpider):
         ])
         return shipping_text if shipping_text else "FREE"
 
-    def _parse_stock_count(self, stock_status):
-        """解析库存数量"""
+
+
+    def _parse_stock_count(self, stock_status, response=None):
+        """解析库存数量 (增强版: 支持下拉菜单检测)"""
         if not stock_status:
-            return 999
+            stock_status = "In Stock" # 默认防空
+            
         stock_lower = stock_status.lower()
+        
+        # 1. "Only X left"
         if "only" in stock_lower:
             count = re.search(r'(\d+)', stock_status)
             return int(count.group(1)) if count else 999
+        # 2. 缺货
         elif "out of stock" in stock_lower or "unavailable" in stock_lower:
             return 0
+        
+        # 3. 尝试下拉菜单 (当没有 Only X left 提示时)
+        if response:
+            try:
+                dq = self._get_dropdown_quantity(response)
+                if dq: return dq
+            except:
+                pass
+                
         return 999
+
+    def _get_dropdown_quantity(self, response):
+        """解析 Quantity 下拉菜单的最大值"""
+        # 优先找 name="quantity" 的 select
+        options = response.xpath('//select[@name="quantity"]//option/@value').getall()
+        if not options:
+            options = response.xpath('//select[@id="quantity"]//option/@value').getall()
+            
+        if options:
+            values = []
+            for v in options:
+                v = v.strip()
+                if v.isdigit():
+                    values.append(int(v))
+            if values:
+                return max(values)
+        return None
 
     def _parse_all_details_once(self, response):
         """
