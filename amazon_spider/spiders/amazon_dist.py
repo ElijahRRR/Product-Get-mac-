@@ -29,6 +29,7 @@ class AmazonDistSpider(RedisSpider):
             item['crawl_time'] = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             item['site'] = 'US'
             item['asin'] = asin
+            item['product_url'] = f"https://www.amazon.com/dp/{asin}"
             item['title'] = '[商品不存在]'
             # 其他字段填充 N/A
             for field in ['brand', 'current_price', 'buybox_price', 'original_price', 'buybox_shipping',
@@ -64,6 +65,7 @@ class AmazonDistSpider(RedisSpider):
         item['crawl_time'] = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         item['site'] = 'US'
         item['asin'] = asin
+        item['product_url'] = f"https://www.amazon.com/dp/{asin}"
 
         # 4. 标题抓取
         meta_title = response.xpath('//meta[@name="title"]/@content').get()
@@ -75,6 +77,18 @@ class AmazonDistSpider(RedisSpider):
             self.logger.warning(f"⚠️ [数据缺失] 未获取到标题 (疑似软拦截)，正在安排自动重试: {asin}")
             yield response.request.replace(dont_filter=True)
             return
+
+        # 4.1 配送地/邮编检查
+        zip_code, country = self._extract_delivery_info(response)
+        
+        # 判定：如果是 China，或者非美国地区且无邮编 -> 视为邮编错误
+        if country and "china" in country.lower():
+            self.logger.warning(f"❌ [邮编错误] 配送地为 China，重新加入采集队列 ASIN: {asin}")
+            yield response.request.replace(dont_filter=True)
+            return
+
+        # 保存邮编 (即使没提取到具体的 5 位数，也可以存 N/A，但如果是 China 则上面已经拦截了)
+        item['zip_code'] = zip_code if zip_code else "N/A"
 
         # 5. 检测商品可售状态
         is_unavailable = self._check_unavailable(response)
@@ -197,10 +211,42 @@ class AmazonDistSpider(RedisSpider):
         item['source_html'] = response.text
 
         # 日志输出 - 新格式
-        self.logger.info(f"✅ ASIN: {item['asin']} | Title: {item['title'][:30]}... | Price: {item['current_price']} | Delivery: {item['delivery_date']} | FBA: {item['is_fba']}")
+        self.logger.info(f"✅ {item['zip_code']} | ASIN: {item['asin']} | Title: {item['title'][:30]}... | Price: {item['current_price']} | Delivery: {item['delivery_date']} | FBA: {item['is_fba']}")
         yield item
 
     # ================= 工具方法 (Helper Methods) =================
+
+    def _extract_delivery_info(self, response):
+        """
+        提取配送信息：邮编和国家/地区
+        返回: (zip_code, country)
+        """
+        # 1. 尝试从 line1 提取邮编 (例如: "Delivering to Nashville 37217")
+        line1 = response.xpath('//span[@id="glow-ingress-line1"]/text()').get()
+        zip_code = None
+        if line1:
+            line1 = line1.strip()
+            # 提取 5 位数字
+            match = re.search(r'(\d{5})', line1)
+            if match:
+                zip_code = match.group(1)
+
+        # 2. 尝试从 line2 提取国家 (例如: "China" 或 "Update location")
+        line2 = response.xpath('//span[@id="glow-ingress-line2"]/text()').get()
+        country = None
+        if line2:
+            country = line2.strip()
+            
+        # 特殊情况：如果 line1 包含 "Deliver to"，line2 通常是国家
+        if line1 and "Deliver to" in line1:
+            # 此时 line2 就是国家
+            pass
+        elif line1 and "Delivering to" in line1:
+            # 此时通常是美国地址，line2 是 "Update location"
+            if not country or "Update" in country:
+                country = "United States"
+
+        return zip_code, country
 
     def _check_unavailable(self, response):
         """检测商品是否不可售"""

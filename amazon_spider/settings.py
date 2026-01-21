@@ -21,14 +21,14 @@ REDIS_URL = 'redis://127.0.0.1:6379'
 # 2. 速度与并发控制 [狂暴模式优化]
 # =============================================================================
 # 提高全局并发数
-CONCURRENT_REQUESTS = 24
+CONCURRENT_REQUESTS = 36
 
 # 彻底取消下载延迟，提高采集频率（靠快代理的动态 IP 来抗封锁）
 DOWNLOAD_DELAY = 0
 RANDOMIZE_DOWNLOAD_DELAY = False
 
 # 针对单个域名的并发限制提升
-CONCURRENT_REQUESTS_PER_DOMAIN = 16
+CONCURRENT_REQUESTS_PER_DOMAIN = 24
 CONCURRENT_REQUESTS_PER_IP = 0
 
 # 超时设置：针对代理环境，设置 15 秒超时，防止慢 IP 拖慢整体速度

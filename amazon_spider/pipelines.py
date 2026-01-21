@@ -39,7 +39,8 @@ class AmazonSpiderPipeline:
 
         # 表头映射
         self.header_map = {
-            'crawl_time': '商品采集时间', 'asin': 'ASIN (商品ID)', 'title': '商品标题',
+            'crawl_time': '商品采集时间', 'zip_code': '配送邮编', 'product_url': '产品链接',
+            'asin': 'ASIN (商品ID)', 'title': '商品标题',
             'original_price': '商品原价', 'current_price': '当前价格', 'buybox_price': 'BuyBox 价格',
             'buybox_shipping': 'BuyBox 运费', 'is_fba': '是否 FBA 发货', 'stock_count': '库存数量',
             'stock_status': '库存状态', 'delivery_date': '配送到达时间', 'delivery_time': '配送时长',
@@ -55,7 +56,7 @@ class AmazonSpiderPipeline:
 
         # 列顺序
         self.column_order = [
-            '商品采集时间', 'ASIN (商品ID)', '商品标题', '商品原价', '当前价格',
+            '商品采集时间', '配送邮编', '产品链接', 'ASIN (商品ID)', '商品标题', '商品原价', '当前价格',
             'BuyBox 价格', 'BuyBox 运费', '是否 FBA 发货', '库存数量', '库存状态',
             '配送到达时间', '配送时长', '品牌', '产品型号', '原产国', '是否为定制产品',
             '畅销排名', 'UPC 列表', 'EAN 列表', '包装尺寸', '包装重量',

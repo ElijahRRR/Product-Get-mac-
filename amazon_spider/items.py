@@ -5,6 +5,8 @@ class AmazonProductItem(scrapy.Item):
     # --- 1. 采集元数据 ---
     crawl_time = scrapy.Field()
     site = scrapy.Field()
+    zip_code = scrapy.Field()  # [新增] 配送地邮编
+    product_url = scrapy.Field() # [新增] 产品链接
     asin = scrapy.Field()
 
     # --- 2. 商品基础 ---
