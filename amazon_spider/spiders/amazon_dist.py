@@ -353,7 +353,7 @@ class AmazonDistSpider(RedisSpider):
             d['best_sellers_rank'] = v
         elif 'manufacturer' in k:
             d['manufacturer'] = v  # 仅存储为 manufacturer，不作为 brand
-        elif 'brand' in k:
+        elif 'brand' in k and 'processor' not in k and 'compatible' not in k:
             d['brand'] = v  # Brand 单独存储
         elif 'date first available' in k:
             d['date_first_available'] = v
