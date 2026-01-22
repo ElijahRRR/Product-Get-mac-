@@ -1,6 +1,7 @@
 import redis
 import subprocess
 import time
+import sys
 
 
 def start_test():
@@ -83,8 +84,8 @@ def start_test():
     try:
         # 使用 -L WARNING 可以让控制台清爽一点，只看报错和关键信息
         # 如果你想看每条抓取日志，改成 -L INFO
-        cmd = "scrapy crawl amazon_dist -L INFO"
-        subprocess.run(cmd, shell=True)
+        cmd = [sys.executable, "-m", "scrapy", "crawl", "amazon_dist", "-L", "INFO"]
+        subprocess.run(cmd)
     except KeyboardInterrupt:
         print("\n[INFO] 用户停止采集。")
 

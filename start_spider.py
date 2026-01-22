@@ -3,8 +3,7 @@ import redis
 import pandas as pd
 import os
 import time
-import tkinter as tk
-from tkinter import filedialog
+import subprocess
 from scrapy.cmdline import execute
 
 # --- Redis 配置 ---
@@ -16,26 +15,125 @@ REDIS_KEY = 'amazon:requests'
 SAVE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "产品采集数据")
 
 
+def _ensure_redis_running():
+    """检测 Redis 是否运行，未运行则尝试自动启动 (仅 macOS)"""
+    try:
+        r = redis.Redis(host=REDIS_HOST, port=REDIS_PORT)
+        r.ping()
+        return True  # Redis 已运行
+    except redis.ConnectionError:
+        pass
+    
+    # Redis 未运行，尝试自动启动
+    if sys.platform == "darwin":
+        print("⏳ Redis 未运行，正在尝试自动启动...")
+        try:
+            # 使用 brew services 启动 Redis
+            result = subprocess.run(
+                ["brew", "services", "start", "redis"],
+                capture_output=True,
+                text=True,
+                timeout=10
+            )
+            if result.returncode == 0:
+                # 等待 Redis 启动
+                for i in range(5):
+                    time.sleep(1)
+                    try:
+                        r = redis.Redis(host=REDIS_HOST, port=REDIS_PORT)
+                        r.ping()
+                        print("✅ Redis 已自动启动")
+                        return True
+                    except redis.ConnectionError:
+                        continue
+            print("❌ Redis 自动启动失败，请手动运行: brew services start redis")
+            return False
+        except FileNotFoundError:
+            print("❌ 未找到 brew 命令，请先安装 Homebrew 并安装 Redis")
+            print("💡 安装命令: brew install redis")
+            return False
+        except Exception as e:
+            print(f"❌ 启动 Redis 时出错: {e}")
+            return False
+    else:
+        print("❌ Redis 未运行，请手动启动 Redis")
+        return False
+
+
+def _prompt_file_path_fallback():
+    try:
+        raw = input("请输入包含 ASIN 的文件路径: ").strip()
+        # 兼容用户带引号的输入
+        if (raw.startswith("'") and raw.endswith("'")) or (raw.startswith('"') and raw.endswith('"')):
+            raw = raw[1:-1]
+        # macOS 拖拽文件时，空格会被转义为 '\ '，需还原
+        raw = raw.replace('\\ ', ' ')
+        return raw
+    except EOFError:
+        return ""
+
+
+def _macos_file_dialog_fallback():
+    if sys.platform != "darwin":
+        return ""
+
+    # 使用 osascript 弹出 macOS 原生文件选择窗口
+    # choose file 是 Standard Additions 的命令，不需要 tell application
+    script = 'POSIX path of (choose file with prompt "请选择包含 ASIN 的文件")'
+    try:
+        import subprocess
+
+        result = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout.strip()
+    except Exception:
+        return ""
+
+
 def get_user_selected_file():
-    root = tk.Tk()
-    root.withdraw()
-    print("⏳ 正在打开文件选择窗口...")
-    file_path = filedialog.askopenfilename(
-        title="请选择包含 ASIN 的文件",
-        filetypes=[
-            ("数据文件", "*.xlsx *.xls *.txt *.csv"),  # 新增 CSV 支持
-            ("Excel 文件", "*.xlsx *.xls"),
-            ("CSV 文件", "*.csv"),
-            ("文本文件", "*.txt"),
-            ("所有文件", "*.*")
-        ]
-    )
-    root.destroy()
-    return file_path
+    if sys.platform == "darwin":
+        file_path = _macos_file_dialog_fallback()
+        if file_path:
+            return file_path
+        print("⚠️ macOS 文件选择窗口未能打开或被取消。")
+        print("💡 如未弹窗，请在 系统设置 > 隐私与安全性 > 自动化 中允许 终端/VS Code 控制 System Events。")
+        return _prompt_file_path_fallback()
+
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+
+        root = tk.Tk()
+        root.withdraw()
+        print("⏳ 正在打开文件选择窗口...")
+        file_path = filedialog.askopenfilename(
+            title="请选择包含 ASIN 的文件",
+            filetypes=[
+                ("数据文件", "*.xlsx *.xls *.txt *.csv"),  # 新增 CSV 支持
+                ("Excel 文件", "*.xlsx *.xls"),
+                ("CSV 文件", "*.csv"),
+                ("文本文件", "*.txt"),
+                ("所有文件", "*.*")
+            ]
+        )
+        root.destroy()
+        return file_path
+    except Exception as e:
+        print(f"⚠️ 无法打开文件选择窗口 ({type(e).__name__})，改用命令行输入路径。")
+        return _prompt_file_path_fallback()
 
 
 def load_asins_to_redis(filename):
-    if not filename or not os.path.exists(filename):
+    if not filename:
+        return False
+
+    filename = os.path.expanduser(filename)
+    if not os.path.exists(filename):
+        print(f"❌ 文件不存在: {filename}")
         return False
     
     asins = []
@@ -74,6 +172,8 @@ def load_asins_to_redis(filename):
         r.ping()
     except redis.ConnectionError:
         print("❌ Redis 连接失败")
+        if sys.platform == "darwin":
+            print("💡 macOS 可用: brew install redis && brew services start redis")
         return False
 
     # 清空旧数据
@@ -94,8 +194,12 @@ def load_asins_to_redis(filename):
 
 def main():
     print("=" * 50)
-    print("🤖 亚马逊采集启动器 v3.1")
+    print("🤖 亚马逊采集启动器 v3.2")
     print("=" * 50)
+
+    # 0. 检测并启动 Redis
+    if not _ensure_redis_running():
+        return
 
     # 1. 确保保存目录存在
     if not os.path.exists(SAVE_DIR):

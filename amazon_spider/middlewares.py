@@ -2,8 +2,21 @@ import base64
 import requests
 import logging
 import random
+import sys
+import os
 from scrapy.exceptions import IgnoreRequest
-from config.secrets import KDL_API_URL
+
+# 确保 config 目录在 Python 路径中
+_project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _project_root not in sys.path:
+    sys.path.insert(0, _project_root)
+
+try:
+    from config.secrets import KDL_API_URL
+except ImportError:
+    # 如果导入失败，使用空字符串作为默认值
+    KDL_API_URL = ""
+    logging.warning("⚠️ 无法导入 config.secrets，请确保 KDL_API_URL 已配置")
 
 
 # 1. 随机 User-Agent 中间件
@@ -62,6 +75,11 @@ class DynamicProxyMiddleware:
         self.proxy_auth = None
         self.last_fetch_time = 0
         self.request_count = 0  # 请求计数，用于控制代理刷新频率
+        
+        # 检测代理是否已配置
+        self.proxy_enabled = bool(self.api_url) and "YOUR_ID" not in self.api_url
+        if not self.proxy_enabled:
+            self.logger.warning("⚠️ [代理未配置] KDL_API_URL 为空或为示例值，将以无代理模式运行")
 
     def get_proxy(self, force=False):
         """获取代理，force=True 时强制刷新"""
@@ -101,6 +119,10 @@ class DynamicProxyMiddleware:
         return None
 
     def process_request(self, request, spider):
+        # 如果代理未配置，直接跳过
+        if not self.proxy_enabled:
+            return
+        
         # 确保请求发起前已有可用代理
         if not self.current_proxy:
             self.get_proxy()
@@ -118,6 +140,10 @@ class DynamicProxyMiddleware:
             request.headers['sec-ch-ua-platform'] = '"Windows"'
 
     def process_response(self, request, response, spider):
+        # 无代理模式下直接返回响应
+        if not self.proxy_enabled:
+            return response
+        
         # 亚马逊反爬处理：检查 URL 和页面内容
         is_blocked = False
         
@@ -147,6 +173,11 @@ class DynamicProxyMiddleware:
         return response
 
     def process_exception(self, request, exception, spider):
+        # 无代理模式下不进行代理切换
+        if not self.proxy_enabled:
+            self.logger.error(f"网络异常 ({exception})，请求重试...")
+            return request.replace(dont_filter=True)
+        
         # 捕捉超时、连接被重置等底层网络异常
         self.logger.error(f"网络异常 ({exception})，尝试更换代理重试...")
         self.get_proxy(force=True)

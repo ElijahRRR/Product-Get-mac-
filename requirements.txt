@@ -1,7 +1,9 @@
 scrapy==2.11.0
-scrapy-redis==0.7.3
+scrapy-redis==0.9.1
 requests==2.31.0
 redis==5.0.1
 pandas
 openpyxl
 dateparser
+# macOS 兼容性 (可选，用于增强文件对话框功能)
+# pyobjc-framework-Cocoa; sys_platform == "darwin"

@@ -185,7 +185,7 @@ class AmazonDistSpider(RedisSpider):
                 img_urls = list(set(urls))
             else:
                 img_urls = response.xpath('//div[@id="imgTagWrapperId"]/img/@src').getall()
-        except:
+        except Exception:
             pass
         item['image_urls'] = "\n".join(img_urls)
 
@@ -330,7 +330,7 @@ class AmazonDistSpider(RedisSpider):
             try:
                 dq = self._get_dropdown_quantity(response)
                 if dq: return dq
-            except:
+            except Exception:
                 pass
                 
         return 999
@@ -457,7 +457,7 @@ class AmazonDistSpider(RedisSpider):
                         elif dt.year < today.year:
                             dt = dt.replace(year=today.year)
                         days = (dt.date() - today.date()).days
-                except:
+                except Exception:
                     continue
 
             if days >= 0 and days < min_days:
@@ -511,7 +511,7 @@ class AmazonDistSpider(RedisSpider):
                     decoded = json_desc.group(1).encode('utf-8').decode('unicode_escape')
                     clean = re.sub(r'<[^>]+>', '\n', decoded)
                     return clean.strip()[:4000]
-                except:
+                except Exception:
                     pass
 
         return "\n".join(content_parts)[:10000]

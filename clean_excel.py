@@ -1,14 +1,52 @@
 import pandas as pd
 import os
+import sys
+import glob
 
-source_file = "amazon_results.xlsx"
-output_file = "amazon_results_strict_clean.xlsx"
+# 获取脚本所在目录
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(SCRIPT_DIR, "产品采集数据")
 
 
-def clean_data():
-    if not os.path.exists(source_file):
-        print(f"❌ 找不到文件: {source_file}")
+def _find_latest_excel():
+    """自动查找最新的采集 Excel 文件"""
+    if not os.path.exists(DATA_DIR):
+        return None
+    
+    # 查找所有 _产品采集.xlsx 文件
+    pattern = os.path.join(DATA_DIR, "*_产品采集.xlsx")
+    files = glob.glob(pattern)
+    
+    if not files:
+        # 兼容旧版文件名
+        old_file = os.path.join(SCRIPT_DIR, "amazon_results.xlsx")
+        if os.path.exists(old_file):
+            return old_file
+        return None
+    
+    # 按修改时间排序，返回最新的
+    files.sort(key=os.path.getmtime, reverse=True)
+    return files[0]
+
+
+def clean_data(source_file=None):
+    # 确定输入文件
+    if source_file is None:
+        if len(sys.argv) > 1:
+            source_file = sys.argv[1]
+        else:
+            source_file = _find_latest_excel()
+    
+    if not source_file:
+        print("❌ 未找到可清洗的 Excel 文件")
+        print(f"💡 请将文件放入: {DATA_DIR}")
+        print("💡 或使用命令行参数指定: python clean_excel.py <文件路径>")
         return
+    
+    # 生成输出文件名
+    base_name = os.path.splitext(os.path.basename(source_file))[0]
+    output_dir = os.path.dirname(source_file) or SCRIPT_DIR
+    output_file = os.path.join(output_dir, f"{base_name}_clean.xlsx")
 
     print(f"📖 正在读取 {source_file} ...")
     try:
