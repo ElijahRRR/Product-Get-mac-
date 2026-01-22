@@ -16,7 +16,7 @@ SAVE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "产品采�
 
 
 def _ensure_redis_running():
-    """检测 Redis 是否运行，未运行则尝试自动启动 (仅 macOS)"""
+    """检测 Redis 是否运行，未运行则尝试自动启动 (支持 macOS 和 Windows)"""
     try:
         r = redis.Redis(host=REDIS_HOST, port=REDIS_PORT)
         r.ping()
@@ -25,10 +25,11 @@ def _ensure_redis_running():
         pass
     
     # Redis 未运行，尝试自动启动
+    print("⏳ Redis 未运行，正在尝试自动启动...")
+    
     if sys.platform == "darwin":
-        print("⏳ Redis 未运行，正在尝试自动启动...")
+        # macOS: 使用 brew services
         try:
-            # 使用 brew services 启动 Redis
             result = subprocess.run(
                 ["brew", "services", "start", "redis"],
                 capture_output=True,
@@ -36,7 +37,6 @@ def _ensure_redis_running():
                 timeout=10
             )
             if result.returncode == 0:
-                # 等待 Redis 启动
                 for i in range(5):
                     time.sleep(1)
                     try:
@@ -55,6 +55,56 @@ def _ensure_redis_running():
         except Exception as e:
             print(f"❌ 启动 Redis 时出错: {e}")
             return False
+    
+    elif sys.platform == "win32":
+        # Windows: 尝试启动 Redis 服务或直接运行 redis-server
+        try:
+            # 方法1: 尝试启动 Windows 服务
+            result = subprocess.run(
+                ["net", "start", "redis"],
+                capture_output=True,
+                text=True,
+                timeout=10
+            )
+            if result.returncode == 0 or "已经启动" in result.stdout or "already been started" in result.stdout.lower():
+                time.sleep(2)
+                try:
+                    r = redis.Redis(host=REDIS_HOST, port=REDIS_PORT)
+                    r.ping()
+                    print("✅ Redis 服务已启动")
+                    return True
+                except redis.ConnectionError:
+                    pass
+        except Exception:
+            pass
+        
+        # 方法2: 尝试直接运行 redis-server.exe
+        try:
+            # 常见的 Redis 安装路径
+            redis_paths = [
+                r"C:\Program Files\Redis\redis-server.exe",
+                r"C:\Redis\redis-server.exe",
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "Redis-x64-3.0.504", "redis-server.exe"),
+            ]
+            for redis_path in redis_paths:
+                if os.path.exists(redis_path):
+                    subprocess.Popen([redis_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    for i in range(5):
+                        time.sleep(1)
+                        try:
+                            r = redis.Redis(host=REDIS_HOST, port=REDIS_PORT)
+                            r.ping()
+                            print("✅ Redis 已自动启动")
+                            return True
+                        except redis.ConnectionError:
+                            continue
+        except Exception as e:
+            print(f"❌ 启动 Redis 时出错: {e}")
+        
+        print("❌ Redis 自动启动失败")
+        print("💡 请手动启动 Redis，或下载安装: https://github.com/tporadowski/redis/releases")
+        return False
+    
     else:
         print("❌ Redis 未运行，请手动启动 Redis")
         return False
